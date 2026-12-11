@@ -417,3 +417,16 @@ class TestItemSpriteCheck(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SimilarItemTest(unittest.TestCase):
+    def test_similar_items(self) -> None:
+        cases = {
+            "Megaton Hammer": "Hammer", "Raft": "Raft", "Craft Table": None, "Fairy Bottle": "Fairy Spell",
+            "Bottle of Fairy": None, "Small Key": "Small Key", "Key": "Small Key", "Boss Key": "Magic Key",
+            "Nightmare Key": "Magic Key", "Magic Key": "Magic Key", "Fire Rod": "Candle", "Fire Arrow": "Fire Spell",
+            "Lamp": "Candle", "Ocarina": "Flute", "Recorder": "Flute", "Master Sword": "Upstab",
+            "Pegasus Boots": "Boots", "Red Cross": "Cross", "Rupees (50)": None,
+        }
+        for name, expected in cases.items():
+            self.assertEqual(item_sprites.similar_item(name), expected, name)

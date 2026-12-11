@@ -1142,6 +1142,14 @@ class Z2RClient(BizHawkClient):
                 if sprite:
                     wanted, palette = sprite, item_sprites.item_palette(item_name)
                     break
+            elif ctx.slot_data.get("show_similar_items_as_zelda2"):
+                game = ctx.slot_info[info.player].game
+                similar = item_sprites.similar_item(ctx.item_names.lookup_in_game(info.item, game))
+                draw = item_sprites.wide_item_sprite if self.sprite_wide else item_sprites.item_sprite
+                sprite = draw(similar, self.sprite_sources) if similar else None
+                if sprite:
+                    wanted, palette = sprite, item_sprites.item_palette(similar)
+                    break
             # another player's item (or one with no sprite): the logo, in its class's color
             wanted = item_sprites.solid(self.sprite_logo, item_sprites.logo_index(info.flags))
             break

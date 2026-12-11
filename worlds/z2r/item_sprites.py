@@ -8,6 +8,7 @@ the AP tiles in every CHR bank, and puts the logo back in any other room.
 Which room holds which location comes from the item presence flags in slot data: the game keeps one bit per item, at
 table base + map / 2, with the bit picked by the map's parity and the item's page (ApManifestBuilder in the app).
 """
+import re
 from typing import NamedTuple
 
 from BaseClasses import ItemClassification
@@ -202,6 +203,46 @@ def wide_item_sprite(name: str, sources: dict[int, bytes]) -> bytes | None:
         return None
     wide = full_width(tiles, sources)
     return encode([row[:8] for row in wide]) + encode([row[15:7:-1] for row in wide])
+
+
+SPELL_WORDS = {"fairy": "Fairy Spell", "fire": "Fire Spell", "thunder": "Thunder Spell", "jump": "Jump Spell",
+               "life": "Life Spell", "reflect": "Reflect Spell", "shield": "Shield Spell", "dash": "Dash Spell",
+               "spell": "Spell Spell"}
+MAGIC_KEY_WORDS = {"boss", "nightmare", "magic", "big"}
+LIGHT_WORDS = {"lamp", "candle", "lantern", "torch", "candelabra"}
+INSTRUMENT_WORDS = {"flute", "ocarina", "recorder", "harp", "lute", "lyre", "horn", "whistle", "trumpet", "pipe",
+                    "fife", "oboe", "clarinet", "violin", "guitar", "drum", "bugle"}
+# Whole words (a trailing "s" is ignored), each drawn as that Z2R item
+WORD_ITEMS = {"raft": "Raft", "boot": "Boots", "glove": "Glove", "gauntlet": "Glove", "cross": "Cross",
+              "mirror": "Mirror", "trophy": "Trophy", "medicine": "Medicine", "child": "Child", "water": "Water",
+              "1up": "1-Up", "1-up": "1-Up"}
+# Substrings, for names that run words together ("Warhammer", "Longsword")
+SUBSTRING_ITEMS = {"hammer": "Hammer", "sword": "Upstab", "heart container": "Heart Container",
+                   "magic container": "Magic Container"}
+
+
+def similar_item(name: str) -> str | None:
+    """The Z2R item that another game's item `name` resembles, or None. Keys come first, then the lights and
+    instruments (so a Fire Rod is a candle, not the Fire spell), then spells by the name's first word only."""
+    lowered = name.lower()
+    words = [word[:-1] if word.endswith("s") and not word.endswith("ss") and len(word) > 3 else word for word in re.findall(r"[\w'-]+", lowered)]
+    if not words:
+        return None
+    if "key" in words:
+        return "Magic Key" if MAGIC_KEY_WORDS & set(words) else "Small Key"
+    if LIGHT_WORDS & set(words) or "fire rod" in lowered or "fire-rod" in lowered:
+        return "Candle"
+    if INSTRUMENT_WORDS & set(words):
+        return "Flute"
+    for text, item in SUBSTRING_ITEMS.items():
+        if text in lowered:
+            return item
+    if words[0] in SPELL_WORDS:
+        return SPELL_WORDS[words[0]]
+    for word in words:
+        if word in WORD_ITEMS:
+            return WORD_ITEMS[word]
+    return None
 
 
 def flag_table(world: int, region: int) -> int | None:
