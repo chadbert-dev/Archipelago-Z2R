@@ -26,4 +26,6 @@ The BizHawk client sets the matching inventory flag or container count in the ga
 
 ## Unique local commands
 
-None. Use `/bh` and `/toggle_text` from the BizHawk client.
+- `/deathlink` turns DeathLink on or off until the client or the ROM is closed. The YAML sets how it starts.
+
+`/bh` and `/toggle_text` from the BizHawk client work too.

@@ -17,7 +17,7 @@ from .place_names import PLACE_NAMES
 from .spell_hints import SPELL_HINT_ITEMS
 
 if TYPE_CHECKING:
-    from worlds._bizhawk.context import BizHawkClientContext
+    from worlds._bizhawk.context import BizHawkClientCommandProcessor, BizHawkClientContext
 
 logger = logging.getLogger("Client")
 
@@ -111,6 +111,19 @@ GAME_EVENT_MAIN_LOOP = 1
 GAME_EVENT_ENDING = (3, 4)  # waking up Zelda, rolling the credits
 GAME_MODE_ADDRESS = 0x0736  # followed by GameModeCurrent at 0x0737
 GAME_MODES_IN_CONTROL = (0x05, 0x0B)  # overworld, side view (towns, palaces, caves, encounters)
+
+# DeathLink. Every way to die (damage, lava) sets DYING_ADDRESS; the next side view gameplay frame (CPU $D3CC) clears it
+# and starts the death: game event 2, with the game mode counting up from 0. The life is taken in mode 4. Quitting with
+# Up+A is event 2 as well, but starts at mode 5, so it doesn't count as a death.
+DYING_ADDRESS = 0x0494
+LIFE_ADDRESS = 0x0774
+GAME_EVENT_DYING = 2
+LAST_DEATH_MODE = 4
+# All of these must hold for Link to be killed: no level up menu or dialog (type, then its step, which is also set by
+# the pause menu), not dying already, and the side view state at 1 (0 = entering the room, 2 = sinking in lava,
+# 3 = Dark Link beaten)
+KILLABLE_STATE = ((0x074C, 0), (0x0524, 0), (DYING_ADDRESS, 0), (0x00B5, 1))
+LINKED_DEATH_SECONDS = 5.0  # a death that starts this soon after the client killed Link is that one, not a new one
 
 # Town signs. A wizard holding an AP item gets a sign reading "AP ITEM TOWN", padded with end bytes to SIGN_SIZE
 # bytes, with the town type in the last byte (CustomTexts.ArchipelagoSignPlaceholder in the Z2R app). Once the
@@ -768,6 +781,19 @@ def short_item_name(name: str, width: int | None = None) -> str | None:
             return result
 
 
+def cmd_deathlink(self: "BizHawkClientCommandProcessor") -> None:
+    """Turn DeathLink on or off until the client or the ROM is closed."""
+    handler = self.ctx.client_handler
+    if not isinstance(handler, Z2RClient):
+        logger.warning("This command can only be used when playing Z2R.")
+        return
+    handler.death_link_override = not handler.death_link_enabled(self.ctx)
+    if not handler.death_link_override:
+        handler.pending_death = None
+    # the game watcher updates the connection's tag
+    logger.info(f"DeathLink is now {'on' if handler.death_link_override else 'off'}.")
+
+
 class Z2RClient(BizHawkClient):
     game = "Z2R"
     system = "NES"
@@ -811,6 +837,11 @@ class Z2RClient(BizHawkClient):
     palette_address: int | None  # PRG ROM offset of the AP item's palette byte, if the ROM has the palette table
     palette_shown: int | None  # what that byte was last set to
 
+    death_link_override: bool | None  # set by /deathlink; None uses the slot data
+    pending_death: str | None  # who caused the received death that Link still has to die
+    linked_death_at: float | None  # when the client last killed Link
+    death_handled: bool  # the death playing now has been looked at
+
     def __init__(self) -> None:
         self.slot_name = ""
         self.rom_seed = ""
@@ -849,6 +880,10 @@ class Z2RClient(BizHawkClient):
         self.sprite_shown = None
         self.palette_address = None
         self.palette_shown = None
+        self.death_link_override = None
+        self.pending_death = None
+        self.linked_death_at = None
+        self.death_handled = False
 
     async def validate_rom(self, ctx: "BizHawkClientContext") -> bool:
         try:
@@ -898,6 +933,11 @@ class Z2RClient(BizHawkClient):
         self.sprite_shown = None
         self.palette_address = None
         self.palette_shown = None
+        self.death_link_override = None
+        self.pending_death = None
+        self.linked_death_at = None
+        self.death_handled = False
+        ctx.command_processor.commands["deathlink"] = cmd_deathlink
         ctx.watcher_timeout = WATCHER_SECONDS  # check the game more often than the 0.5 s default so a pickup shows sooner
         # FCEUX shows one emulator message at a time: space queued ones out so each can be read
         try:
@@ -943,6 +983,7 @@ class Z2RClient(BizHawkClient):
             await self.show_error_on_hud(ctx, "WRONG ROM FOR THIS SEED")
             return
 
+        await ctx.update_death_link(self.death_link_enabled(ctx))
         try:
             await self.sign_check(ctx)
             await self.hint_check(ctx)
@@ -955,6 +996,7 @@ class Z2RClient(BizHawkClient):
                 self.last_state = (event, mode, mode_current)
                 logger.debug(f"Z2R game event {event:#04x}, game mode {mode:#04x}/{mode_current:#04x}")
 
+            await self.death_check(ctx, event, mode)
             if event in GAME_EVENT_ENDING:
                 # Link can't be controlled during the ending, but the game complete flag is set by then
                 complete = (await bizhawk.read(ctx.bizhawk_ctx, [(GAME_COMPLETE_ADDRESS, 1, RAM)]))[0][0]
@@ -979,6 +1021,9 @@ class Z2RClient(BizHawkClient):
             if self.offline_hud_shown and mode == HUD_MODE and await self.write_hud_message(ctx, ""):
                 self.offline_hud_shown = False  # connected again: blank the offline text
             await self.location_check(ctx, flags)
+            # after the locations, so a check made just before is sent first
+            if mode == HUD_MODE and not game_complete & GAME_COMPLETE_MASK:
+                await self.death_link_check(ctx)
             await self.hud_message_check(ctx, mode)
             await self.event_check(ctx, flags)
             if game_complete & GAME_COMPLETE_MASK and not ctx.finished_game:
@@ -1401,6 +1446,53 @@ class Z2RClient(BizHawkClient):
         # fanfare when no other sound request is pending, so the game's own request that frame is not lost.
         if from_others and any(address != BASEMENT_ACCESS_ADDRESS for address, _, _ in writes):
             await self.play_item_fanfare(ctx)
+
+    def death_link_enabled(self, ctx: "BizHawkClientContext") -> bool:
+        if self.death_link_override is not None:
+            return self.death_link_override
+        return bool((ctx.slot_data or {}).get("death_link", False))  # older seeds don't have it
+
+    def on_package(self, ctx: "BizHawkClientContext", cmd: str, args: dict) -> None:
+        if cmd != "Bounced" or "DeathLink" not in args.get("tags", []) or ctx.slot is None:
+            return
+        source = args.get("data", {}).get("source", "")
+        own_names = (ctx.player_names.get(ctx.slot), ctx.slot_info[ctx.slot].name)  # alias, slot name
+        if source not in own_names and self.death_link_enabled(ctx):
+            self.pending_death = source or "another player"
+
+    async def death_check(self, ctx: "BizHawkClientContext", event: int, mode: int) -> None:
+        """Send Link's death to the other DeathLink players, unless a received death caused it."""
+        if event == GAME_EVENT_MAIN_LOOP:
+            self.death_handled = False
+        if event != GAME_EVENT_DYING or mode > LAST_DEATH_MODE or self.death_handled:
+            return
+        self.death_handled = True
+        linked = (self.linked_death_at is not None
+                  and time.monotonic() - self.linked_death_at < LINKED_DEATH_SECONDS)
+        # a received death still waiting is settled by this one, so Link doesn't die twice for it
+        linked = linked or self.pending_death is not None
+        self.linked_death_at = None
+        self.pending_death = None
+        if not linked and "DeathLink" in ctx.tags:
+            await ctx.send_death(f"{ctx.player_names.get(ctx.slot, self.slot_name)} ran out of life.")
+
+    async def death_link_check(self, ctx: "BizHawkClientContext") -> None:
+        """Kill Link for a received death, the way the game does it. If he can't die right now it stays pending."""
+        if self.pending_death is None:
+            return
+        source = self.pending_death
+        music, world = [value[0] for value in await bizhawk.read(
+            ctx.bizhawk_ctx, [(CURRENT_MUSIC_ADDRESS, 1, RAM), (WORLD_ADDRESS, 1, RAM)])]
+        if music & CRYSTAL_FANFARE and world != GREAT_PALACE_WORLD:
+            return  # Link is placing a crystal
+        guards = [*self.guards, (CURRENT_MUSIC_ADDRESS, [music], RAM),
+                  *((address, [value], RAM) for address, value in KILLABLE_STATE)]
+        if not await bizhawk.guarded_write(
+                ctx.bizhawk_ctx, [(LIFE_ADDRESS, [0], RAM), (DYING_ADDRESS, [1], RAM)], guards):
+            return
+        self.pending_death = None
+        self.linked_death_at = time.monotonic()
+        await bizhawk.display_message(ctx.bizhawk_ctx, f"DeathLink: {source} died")  # the death wipes the HUD row
 
     async def play_item_fanfare(self, ctx: "BizHawkClientContext") -> None:
         """Request the item-get fanfare, unless that would interrupt the crystal fanfare (see CRYSTAL_FANFARE)."""

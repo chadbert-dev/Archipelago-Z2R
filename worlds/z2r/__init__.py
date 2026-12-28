@@ -202,6 +202,7 @@ class Z2RWorld(World):
             "spell_hints": self.spell_hint_texts(),
             "spell_hint_slots": dict(self.options.spell_hint_slots.value),
             "show_similar_items_as_zelda2": bool(self.options.show_similar_items_as_zelda2),
+            "death_link": bool(self.options.death_link),
         }
 
     def spell_hint_texts(self) -> dict[str, str]:

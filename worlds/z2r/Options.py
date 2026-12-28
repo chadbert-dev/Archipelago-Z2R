@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from Options import DefaultOnToggle, FreeText, OptionDict, OptionList, PerGameCommonOptions, Range, Toggle
+from Options import DeathLink, DefaultOnToggle, FreeText, OptionDict, OptionList, PerGameCommonOptions, Range, Toggle
 
 
 class Locations(OptionDict):
@@ -180,6 +180,7 @@ class Z2ROptions(PerGameCommonOptions):
     item_text_slots: ItemTextSlots
     spell_hint_slots: SpellHintSlots
     show_similar_items_as_zelda2: ShowSimilarItemsAsZelda2
+    death_link: DeathLink
     rom_seed: RomSeed
     hash: RomHash
     flags: Flags

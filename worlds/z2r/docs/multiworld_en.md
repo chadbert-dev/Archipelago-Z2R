@@ -30,3 +30,6 @@
   needs Dash uses the Fairy spell.
 - Defeating Thunderbird requires the Thunder spell, which is hardcoded because the Z2R app's requirements output
   doesn't include it.
+- With `death_link: true`, your deaths are sent to everyone else who has DeathLink on, and theirs kill Link. A received
+  death costs a life like any other. Link can only die in side view, so a death that arrives on the overworld, or during
+  a menu or dialog, waits until he can. Several waiting deaths count as one. Quitting with Up+A is not a death.
