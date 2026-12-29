@@ -10,7 +10,7 @@ from NetUtils import ClientStatus
 
 import worlds._bizhawk as bizhawk
 from worlds._bizhawk.client import BizHawkClient
-from .Items import CONTAINER_ITEMS, ITEM_TABLE
+from .Items import CONTAINER_ITEMS, ELEVATOR_ITEMS, ITEM_TABLE
 from .Locations import LOCATION_NAME_TO_ID
 from . import item_sprites
 from .place_names import PLACE_NAMES
@@ -31,6 +31,10 @@ SIGNATURE_VERSION = 1
 # The byte after the version says what else the ROM can do (ArchipelagoSignature.cs in the Z2R app)
 SIGNATURE_FEATURES_OFFSET = 5
 ITEM_TIMES_FEATURE = 0x01
+PALACE_ELEVATORS_FEATURE = 0x02
+# With that feature, a palace's entrance elevator only moves once its bit is set here (bit = palace number - 1, the
+# Great Palace is 7). Reset clears it, so it is written again from the received items. ApElevatorMask in ram.inc.
+ELEVATOR_MASK_ADDRESS = 0x01BD
 
 # The stats screen shows when these were picked up, which the game only does for its own pickups. A ROM with the item
 # times feature takes a bit for each item given here (bit = position in TIMED_ITEMS, the ROM's timestamp type) and
@@ -152,6 +156,8 @@ SIGN_NAMES = {
     "Bagu's Note": "BAGUS$LETTER", "Water": "WATER", "Shield Spell": "SHIELD", "Jump Spell": "JUMP",
     "Life Spell": "LIFE", "Fairy Spell": "FAIRY", "Fire Spell": "FIRE", "Dash Spell": "DASH",
     "Reflect Spell": "REFLECT", "Spell Spell": "SPELL", "Thunder Spell": "THUNDER",
+    **{f"Palace {number} Elevator": f"P{number}$ELEVATOR" for number in range(1, 7)},
+    "Great Palace Elevator": "GREAT$ELEVATOR",
 }
 OTHER_ITEM_SIGN = "AP$ITEM"
 
@@ -798,6 +804,8 @@ class Z2RClient(BizHawkClient):
     game = "Z2R"
     system = "NES"
     item_times = False  # the ROM has the item times feature (see ITEM_TIME_MAILBOX_ADDRESS)
+    palace_elevators = False  # the ROM locks palace elevators (see ELEVATOR_MASK_ADDRESS)
+    elevator_mismatch_logged = False
 
     slot_name: str
     rom_seed: str
@@ -898,6 +906,8 @@ class Z2RClient(BizHawkClient):
             return False
 
         self.item_times = bool(block[SIGNATURE_FEATURES_OFFSET] & ITEM_TIMES_FEATURE)
+        self.palace_elevators = bool(block[SIGNATURE_FEATURES_OFFSET] & PALACE_ELEVATORS_FEATURE)
+        self.elevator_mismatch_logged = False
         self.slot_name = block[0x08:0x18].split(b"\x00")[0].decode("ascii", errors="replace")
         self.rom_seed = block[0x18:0x38].split(b"\x00")[0].decode("ascii", errors="replace")
         self.rom_hash = "".join(self.decode_hash_tile(hash_tiles[i * 2]) for i in range(HASH_LENGTH))
@@ -982,6 +992,13 @@ class Z2RClient(BizHawkClient):
                 self.seed_mismatch_logged = True
             await self.show_error_on_hud(ctx, "WRONG ROM FOR THIS SEED")
             return
+
+        if ctx.slot_data.get("add_palace_elevators", False) and not self.palace_elevators:
+            if not self.elevator_mismatch_logged:
+                logger.error("The multiworld has palace elevator items, but this ROM's elevators are not locked. Turn "
+                             "on Add palace elevators in the Z2R app and generate the ROM and YAML together.")
+                self.elevator_mismatch_logged = True
+            await self.show_error_on_hud(ctx, "ROM HAS NO ELEVATOR LOCK")
 
         await ctx.update_death_link(self.death_link_enabled(ctx))
         try:
@@ -1387,7 +1404,8 @@ class Z2RClient(BizHawkClient):
                             if name in received and data.address is not None}
                            | {CONTAINER_ITEMS[name][0] for name in CONTAINER_ITEMS if name in received}
                            | {BASEMENT_ACCESS_ADDRESS, CONTAINER_ITEMS["Magic Container"][0]}
-                           | ({ITEM_TIME_MAILBOX_ADDRESS} if self.item_times else set()))
+                           | ({ITEM_TIME_MAILBOX_ADDRESS} if self.item_times else set())
+                           | ({ELEVATOR_MASK_ADDRESS} if self.palace_elevators else set()))
         current = {address: value[0] for address, value in zip(addresses, await bizhawk.read(
             ctx.bizhawk_ctx, [(address, 1, RAM) for address in addresses]))}
         desired = dict(current)
@@ -1406,6 +1424,9 @@ class Z2RClient(BizHawkClient):
                 desired[data.address] = 1
             else:
                 desired[data.address] |= data.mask
+
+        if self.palace_elevators:
+            desired[ELEVATOR_MASK_ADDRESS] = sum(1 << bit for bit, name in enumerate(ELEVATOR_ITEMS) if name in received)
 
         # This also covers the containers the ROM starts with, which may already meet the requirement
         if desired[CONTAINER_ITEMS["Magic Container"][0]] >= ctx.slot_data["new_kasuto_basement_requirement"]:

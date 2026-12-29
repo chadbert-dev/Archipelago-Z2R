@@ -54,6 +54,10 @@ ITEM_TABLE: dict[str, ItemData] = {
     "Dash Spell": ItemData(0x24, PROG, 0x077F),
     # Given by the game itself at the palace crystal locations. Not in the item pool and not delivered by flag.
     "Crystal": ItemData(0x30, PROG),
+    # Only in the pool with add_palace_elevators. Delivered through the elevator mask, see ELEVATOR_ITEMS. The IDs
+    # don't collide with the app's Collectable enum.
+    **{f"Palace {number} Elevator": ItemData(0x40 + number - 1, PROG) for number in range(1, 7)},
+    "Great Palace Elevator": ItemData(0x46, PROG),
     # Filler is not delivered yet
     "Blue Magic Jar": ItemData(0x10, FILLER),
     "Red Magic Jar": ItemData(0x11, FILLER),
@@ -70,6 +74,12 @@ CONTAINER_ITEMS: dict[str, tuple[int, int]] = {
     "Magic Container": (0x0783, 8),
     "Heart Container": (0x0784, 8),
 }
+
+# Index = palace number - 1, which is also the item's bit in the ROM's elevator mask. The Great Palace is palace 7.
+ELEVATOR_ITEMS = [*(f"Palace {number} Elevator" for number in range(1, 7)), "Great Palace Elevator"]
+# The prefix of a palace's node names ("PALACE1:item1", "GREAT_PALACE:boss") -> the item that opens it. The Z2R app
+# names these nodes by the palace itself, wherever it is on the map.
+ELEVATOR_BY_NODE = dict(zip([*(f"PALACE{number}" for number in range(1, 7)), "GREAT_PALACE"], ELEVATOR_ITEMS))
 
 FILLER_ITEMS = ["Blue Magic Jar", "Red Magic Jar", "1-Up", "Small P-Bag", "Large P-Bag", "Small Key"]
 

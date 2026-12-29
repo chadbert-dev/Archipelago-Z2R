@@ -3,8 +3,8 @@ from typing import Any
 
 from BaseClasses import CollectionState, Item, ItemClassification, Region, Tutorial
 from worlds.AutoWorld import WebWorld, World
-from .Items import (CONTAINER_ITEMS, CONTAINER_REQUIREMENTS, FILLER_ITEMS, ITEM_ALIASES, ITEM_NAME_TO_ID, ITEM_TABLE,
-                    POOL_PRIORITY, QUEST_ITEMS, REQUIREMENT_ITEMS, SPELL_ITEMS, SWORD_TECH_ITEMS, Z2RItem)
+from .Items import (CONTAINER_ITEMS, CONTAINER_REQUIREMENTS, ELEVATOR_BY_NODE, ELEVATOR_ITEMS, FILLER_ITEMS, ITEM_ALIASES,
+                    ITEM_NAME_TO_ID, ITEM_TABLE, POOL_PRIORITY, QUEST_ITEMS, REQUIREMENT_ITEMS, SPELL_ITEMS, SWORD_TECH_ITEMS, Z2RItem)
 from .Locations import (CRYSTAL_ITEM, FORMAT_VERSION, GOAL_EVENT, LOCATION_NAME_TO_ID, PALACE_BOSS_NODES,
                         Z2RLocation)
 from .Options import Z2ROptions
@@ -93,13 +93,21 @@ class Z2RWorld(World):
 
         return rule
 
+    def _node_rule(self, node: str) -> Callable[[CollectionState], bool]:
+        """What is needed to reach a node: its routes, plus the palace's elevator for anything inside a palace."""
+        routes = self._rule_for(self.options.rules.value.get(node, [[]]))
+        elevator = ELEVATOR_BY_NODE.get(node.split(":")[0])
+        if elevator is None or not self.options.add_palace_elevators:
+            return routes
+        player = self.player
+        return lambda state: state.has(elevator, player) and routes(state)
+
     def create_regions(self) -> None:
         menu = Region("Menu", self.player, self.multiworld)
-        rules = self.options.rules.value
         for name in self.options.locations.value:
             location = Z2RLocation(self.player, name, LOCATION_NAME_TO_ID[name], menu)
             # stage_assert_generate rejects real seeds with missing rules; defaults keep the generic tests working
-            location.access_rule = self._rule_for(rules.get(name, [[]]))
+            location.access_rule = self._node_rule(name)
             if self._is_crystal(name):
                 # The game places the crystal itself, so it never enters the item pool
                 location.place_locked_item(self.create_item(CRYSTAL_ITEM))
@@ -113,7 +121,7 @@ class Z2RWorld(World):
             if item_name not in ITEM_TABLE:
                 raise Exception(f"Unknown Z2R fixed item '{item_name}' at {node} for {self.player_name}")
             fixed = Z2RLocation(self.player, node, None, menu)
-            fixed.access_rule = self._rule_for(rules.get(node, [[]]))
+            fixed.access_rule = self._node_rule(node)
             fixed.place_locked_item(Z2RItem(item_name, ITEM_TABLE[item_name].classification, None, self.player))
             menu.locations.append(fixed)
 
@@ -124,12 +132,12 @@ class Z2RWorld(World):
             if node == great_palace_node or has_crystal_locations:
                 continue
             boss = Z2RLocation(self.player, f"Defeat {node}", None, menu)
-            boss.access_rule = self._rule_for(rules.get(node, [[]]))
+            boss.access_rule = self._node_rule(node)
             boss.place_locked_item(Z2RItem(CRYSTAL_ITEM, ItemClassification.progression, None, self.player))
             menu.locations.append(boss)
 
         goal = Z2RLocation(self.player, GOAL_EVENT, None, menu)
-        great_palace = self._rule_for(rules.get(great_palace_node, [[]]))
+        great_palace = self._node_rule(great_palace_node)
         player = self.player
         crystals = self.options.crystals_required.value
         # Thunderbird, the Great Palace boss, can only be hurt with the Thunder spell. The Z2R app's routes
@@ -164,7 +172,7 @@ class Z2RWorld(World):
             left_out.update(QUEST_ITEMS)
         candidates: list[str] = []
         for name in POOL_PRIORITY:
-            if name in left_out:
+            if name in left_out or (name in ELEVATOR_ITEMS and not self.options.add_palace_elevators):
                 continue
             if name in CONTAINER_ITEMS:
                 start = (self.options.start_magic_containers if name == "Magic Container"
@@ -178,10 +186,29 @@ class Z2RWorld(World):
                 candidates.append(name)
 
         slots = sum(not self._is_crystal(name) for name in self.options.locations.value)
+        self._make_room(candidates, slots)
+        if self.options.add_palace_elevators:
+            # an elevator dropped from the pool would leave its palace shut for good
+            progression = sum(ITEM_TABLE[name].classification == ItemClassification.progression for name in candidates)
+            if progression > slots:
+                raise Exception(f"Z2R add_palace_elevators: {self.player_name} has {slots} item locations, too few for "
+                                f"{progression} progression items. Regenerate the YAML with the Z2R app.")
         pool = candidates[:slots]
         filler_count = slots - len(pool)
         pool += [self.get_filler_item_name() for _ in range(filler_count)]
         self.multiworld.itempool += [self.create_item(name) for name in pool]
+
+    def _make_room(self, candidates: list[str], slots: int) -> None:
+        """When there are more items than locations, leave out Heart Containers first, then the Shield and Life spells
+        (a random one of them if only one has to go). Only as many as needed. The caller drops anything still over from
+        the end of the list."""
+        overflow = len(candidates) - slots
+        for _ in range(min(max(overflow, 0), candidates.count("Heart Container"))):
+            candidates.remove("Heart Container")
+            overflow -= 1
+        spells = [name for name in ("Shield Spell", "Life Spell") if name in candidates]
+        for name in self.random.sample(spells, min(max(overflow, 0), len(spells))):
+            candidates.remove(name)
 
     def get_filler_item_name(self) -> str:
         return self.random.choice(FILLER_ITEMS)
@@ -203,6 +230,7 @@ class Z2RWorld(World):
             "spell_hint_slots": dict(self.options.spell_hint_slots.value),
             "show_similar_items_as_zelda2": bool(self.options.show_similar_items_as_zelda2),
             "death_link": bool(self.options.death_link),
+            "add_palace_elevators": bool(self.options.add_palace_elevators),
         }
 
     def spell_hint_texts(self) -> dict[str, str]:

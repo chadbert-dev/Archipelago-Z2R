@@ -20,6 +20,21 @@ Defeat Dark Link in the Great Palace.
 
 Every location that holds an Archipelago placeholder in your ROM, and the matching major items.
 
+## What if there are more items than locations?
+
+Heart Containers are left out first, then the Shield and Life spells (a random one if only one has to go), and then
+other useful items. This applies to every seed.
+
+## Palace elevators
+
+With `Add palace elevators` turned on in the Z2R app, the multiworld also holds Palace 1 Elevator to Palace 6 Elevator
+and Great Palace Elevator. A palace's entrance elevator does nothing until you have its item; you can walk back out of
+the palace. The number is the palace itself (Palace 1 is Horsehead's), even when palaces have swapped places on the
+map.
+
+To make space, palaces 1 to 6 have two item rooms each, whatever the palace item room setting says. The option does not work with the
+Vanilla palace style or Mario mode.
+
 ## What happens when the player receives an item?
 
 The BizHawk client sets the matching inventory flag or container count in the game's memory.

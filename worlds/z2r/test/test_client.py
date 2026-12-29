@@ -23,7 +23,7 @@ class FakeRam:
 
 class TestContainers(unittest.TestCase):
     def run_check(self, received: list[str], ram: dict[int, int], sender: int = 2,
-                  item_times: bool = False) -> FakeRam:
+                  item_times: bool = False, palace_elevators: bool = False) -> FakeRam:
         fake = FakeRam(ram)
         names = {ITEM_NAME_TO_ID[name]: name for name in received}
         ctx = SimpleNamespace(
@@ -35,6 +35,7 @@ class TestContainers(unittest.TestCase):
         client = Client.Z2RClient()
         client.guards = []
         client.item_times = item_times
+        client.palace_elevators = palace_elevators
         with mock.patch.object(Client.bizhawk, "read", fake.read), \
                 mock.patch.object(Client.bizhawk, "guarded_write", fake.guarded_write):
             asyncio.run(client.received_items_check(ctx, b""))
@@ -65,6 +66,21 @@ class TestContainers(unittest.TestCase):
         # on an older ROM the mailbox byte means nothing, so it is left alone
         fake = self.run_check(["Glove"], {0x0783: 4, 0x0784: 4})
         self.assertIsNone(self.mailbox(fake))
+
+    def test_elevators_open_by_palace_number(self) -> None:
+        fake = self.run_check(["Palace 1 Elevator", "Palace 3 Elevator", "Great Palace Elevator"],
+                              {0x0783: 4, 0x0784: 4}, palace_elevators=True)
+        written = {address: value for address, value, _ in fake.writes}
+        self.assertEqual(written[Client.ELEVATOR_MASK_ADDRESS], [1 << 0 | 1 << 2 | 1 << 6])
+
+    def test_the_elevator_mask_is_only_written_when_it_differs(self) -> None:
+        ram = {0x0783: 4, 0x0784: 4, Client.ELEVATOR_MASK_ADDRESS: 1 << 1}
+        fake = self.run_check(["Palace 2 Elevator"], ram, palace_elevators=True)
+        self.assertEqual(fake.writes, [])
+
+    def test_rom_without_the_elevator_lock_gets_no_mask(self) -> None:
+        fake = self.run_check(["Palace 1 Elevator"], {0x0783: 4, 0x0784: 4})
+        self.assertNotIn(Client.ELEVATOR_MASK_ADDRESS, {address for address, _, _ in fake.writes})
 
     def test_magic_container_refills_magic(self) -> None:
         fake = self.run_check(["Magic Container"], {0x0783: 4})
