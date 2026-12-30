@@ -15,7 +15,8 @@ class TestDeathLink(unittest.TestCase):
     """Runs the whole game watcher against fake RAM, with the guards enforced."""
 
     def setUp(self) -> None:
-        self.ram = {EVENT: 1, MODE: SIDE_VIEW, MODE_CURRENT: SIDE_VIEW, SIDE_VIEW_STATE: 1, Client.LIFE_ADDRESS: 100}
+        self.ram = {EVENT: 1, MODE: SIDE_VIEW, MODE_CURRENT: SIDE_VIEW, SIDE_VIEW_STATE: 1, Client.LIFE_ADDRESS: 100,
+                    Client.LIVES_ADDRESS: 3}
         self.now = 1000.0
         self.sent: list[str] = []
         self.messages: list[str] = []
@@ -80,11 +81,22 @@ class TestDeathLink(unittest.TestCase):
         return self.ram.get(Client.DYING_ADDRESS, 0) == 1 and self.ram[Client.LIFE_ADDRESS] == 0
 
     def play_death(self) -> None:
-        """The game's death: event 2 with the mode counting up, then side view again."""
+        """The game's death: event 2 with the mode counting up, then side view again. With no lives left, the game over
+        screen comes first."""
         self.ram[Client.DYING_ADDRESS] = 0
         self.ram[EVENT] = 2
         for mode in (0, 2, 3, 3, 3, 4, 5):
             self.ram[MODE] = self.ram[MODE_CURRENT] = mode
+            if mode == 5:
+                self.ram[Client.LIVES_ADDRESS] -= 1
+                if self.ram[Client.LIVES_ADDRESS]:
+                    self.ram[EVENT] = 6
+            self.poll()
+        if not self.ram[Client.LIVES_ADDRESS]:
+            for mode in (9, 9, 9):  # the game over screen
+                self.ram[MODE] = self.ram[MODE_CURRENT] = mode
+                self.poll()
+            self.ram.update({EVENT: 0, Client.LIVES_ADDRESS: 3})  # continue
             self.poll()
         self.ram.update({EVENT: 1, MODE: SIDE_VIEW, MODE_CURRENT: SIDE_VIEW, Client.LIFE_ADDRESS: 100})
         self.poll()
@@ -168,6 +180,66 @@ class TestDeathLink(unittest.TestCase):
         self.poll()
         self.assertEqual(self.sent, [])
 
+    def sent_after_each_death(self, deaths: int) -> list[int]:
+        counts = []
+        for _ in range(deaths):
+            self.play_death()
+            counts.append(len(self.sent))
+        return counts
+
+    def test_amnesty_forgives_that_many_deaths_each_time(self) -> None:
+        for amnesty, expected in ((0, [1, 2, 3, 4]), (1, [0, 1, 1, 2]), (3, [0, 0, 0, 1, 1, 1, 1, 2])):
+            with self.subTest(amnesty):
+                self.setUp()
+                self.ctx.slot_data["death_link_amnesty"] = amnesty
+                self.assertEqual(self.sent_after_each_death(len(expected)), expected)
+
+    def test_amnesty_says_how_many_are_left(self) -> None:
+        self.ctx.slot_data["death_link_amnesty"] = 2
+        self.sent_after_each_death(3)
+        self.assertEqual(self.messages, ["DeathLink: death forgiven, 1 left",
+                                         "DeathLink: death forgiven, the next one is sent"])
+
+    def test_received_deaths_do_not_use_up_amnesty(self) -> None:
+        self.ctx.slot_data["death_link_amnesty"] = 1
+        for _ in range(3):
+            self.receive()
+            self.poll()
+            self.play_death()
+            self.now += Client.LINKED_DEATH_SECONDS
+        self.assertEqual(self.sent_after_each_death(2), [0, 1])
+
+    def test_no_amnesty_used_while_off(self) -> None:
+        self.ctx.slot_data["death_link_amnesty"] = 1
+        self.client.death_link_override = False
+        self.sent_after_each_death(2)
+        self.client.death_link_override = None
+        self.assertEqual(self.sent_after_each_death(2), [0, 1])
+
+    def test_game_over_is_sent_once_and_deaths_are_not(self) -> None:
+        # the amnesty is ignored
+        self.ctx.slot_data.update({"death_link_on_game_over": True, "death_link_amnesty": 5})
+        self.assertEqual(self.sent_after_each_death(6), [0, 0, 1, 1, 1, 2])
+        self.assertEqual(self.sent[0], "Link alias got a game over.")
+        self.assertEqual(self.messages, [])
+
+    def test_game_over_from_a_received_death_is_not_sent(self) -> None:
+        self.ctx.slot_data["death_link_on_game_over"] = True
+        self.ram[Client.LIVES_ADDRESS] = 1
+        self.receive()
+        self.poll()
+        self.assertTrue(self.killed())
+        self.play_death()
+        self.assertEqual(self.sent, [])
+        self.now += Client.LINKED_DEATH_SECONDS
+        self.assertEqual(self.sent_after_each_death(3), [0, 0, 1])  # the next one is Link's own
+
+    def test_quitting_is_not_a_game_over(self) -> None:
+        self.ctx.slot_data["death_link_on_game_over"] = True
+        self.ram.update({EVENT: 2, MODE: 5, MODE_CURRENT: 5, Client.LIVES_ADDRESS: 1})
+        self.poll(3)
+        self.assertEqual(self.sent, [])
+
     def test_off_or_missing_does_nothing(self) -> None:
         for slot_data in ({"locations": {}, "death_link": False}, {"locations": {}}):
             self.ctx.slot_data = slot_data
@@ -199,7 +271,10 @@ class TestDeathLink(unittest.TestCase):
 
 class TestDeathLinkDefault(Z2RTestBase):
     def test_off_when_the_yaml_does_not_have_it(self) -> None:
-        self.assertIs(self.world.fill_slot_data()["death_link"], False)
+        slot_data = self.world.fill_slot_data()
+        self.assertIs(slot_data["death_link"], False)
+        self.assertEqual(slot_data["death_link_amnesty"], 0)
+        self.assertIs(slot_data["death_link_on_game_over"], False)
 
 
 class TestDeathLinkOn(Z2RTestBase):
@@ -212,8 +287,11 @@ class TestDeathLinkOn(Z2RTestBase):
         import yaml
         data = yaml.load(stream, yaml.SafeLoader)
         if "Z2R" in data:
-            data["Z2R"]["death_link"] = True
+            data["Z2R"].update({"death_link": True, "death_link_amnesty": 10, "death_link_on_game_over": True})
         return data
 
     def test_slot_data(self) -> None:
-        self.assertIs(self.world.fill_slot_data()["death_link"], True)
+        slot_data = self.world.fill_slot_data()
+        self.assertIs(slot_data["death_link"], True)
+        self.assertEqual(slot_data["death_link_amnesty"], 10)
+        self.assertIs(slot_data["death_link_on_game_over"], True)

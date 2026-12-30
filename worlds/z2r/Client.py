@@ -123,6 +123,9 @@ DYING_ADDRESS = 0x0494
 LIFE_ADDRESS = 0x0774
 GAME_EVENT_DYING = 2
 LAST_DEATH_MODE = 4
+# The life is taken at CPU $CA44. If any are left the game goes to event 6; if not, it stays in event 2 for the game over
+# screen, so event 2 with no lives is a game over.
+LIVES_ADDRESS = 0x0700
 # All of these must hold for Link to be killed: no level up menu or dialog (type, then its step, which is also set by
 # the pause menu), not dying already, and the side view state at 1 (0 = entering the room, 2 = sinking in lava,
 # 3 = Dark Link beaten)
@@ -849,6 +852,9 @@ class Z2RClient(BizHawkClient):
     pending_death: str | None  # who caused the received death that Link still has to die
     linked_death_at: float | None  # when the client last killed Link
     death_handled: bool  # the death playing now has been looked at
+    death_linked: bool  # the death playing now was caused by a received one
+    game_over_handled: bool  # the game over playing now has been looked at
+    deaths_forgiven: int  # own deaths since the last one sent (death_link_amnesty)
 
     def __init__(self) -> None:
         self.slot_name = ""
@@ -892,6 +898,9 @@ class Z2RClient(BizHawkClient):
         self.pending_death = None
         self.linked_death_at = None
         self.death_handled = False
+        self.death_linked = False
+        self.game_over_handled = False
+        self.deaths_forgiven = 0
 
     async def validate_rom(self, ctx: "BizHawkClientContext") -> bool:
         try:
@@ -947,6 +956,9 @@ class Z2RClient(BizHawkClient):
         self.pending_death = None
         self.linked_death_at = None
         self.death_handled = False
+        self.death_linked = False
+        self.game_over_handled = False
+        self.deaths_forgiven = 0
         ctx.command_processor.commands["deathlink"] = cmd_deathlink
         ctx.watcher_timeout = WATCHER_SECONDS  # check the game more often than the 0.5 s default so a pickup shows sooner
         # FCEUX shows one emulator message at a time: space queued ones out so each can be read
@@ -1482,9 +1494,19 @@ class Z2RClient(BizHawkClient):
             self.pending_death = source or "another player"
 
     async def death_check(self, ctx: "BizHawkClientContext", event: int, mode: int) -> None:
-        """Send Link's death to the other DeathLink players, unless a received death caused it."""
+        """Send Link's death to the other DeathLink players, unless a received death caused it. The YAML can have some
+        deaths forgiven first (death_link_amnesty), or only a game over sent (death_link_on_game_over)."""
+        on_game_over = bool(ctx.slot_data.get("death_link_on_game_over", False))  # older seeds don't have it
         if event == GAME_EVENT_MAIN_LOOP:
             self.death_handled = False
+            self.death_linked = False
+            self.game_over_handled = False
+        if on_game_over and event == GAME_EVENT_DYING and self.death_handled and not self.game_over_handled:
+            lives = (await bizhawk.read(ctx.bizhawk_ctx, [(LIVES_ADDRESS, 1, RAM)]))[0][0]
+            if lives == 0:
+                self.game_over_handled = True
+                if not self.death_linked and "DeathLink" in ctx.tags:
+                    await ctx.send_death(f"{ctx.player_names.get(ctx.slot, self.slot_name)} got a game over.")
         if event != GAME_EVENT_DYING or mode > LAST_DEATH_MODE or self.death_handled:
             return
         self.death_handled = True
@@ -1494,8 +1516,18 @@ class Z2RClient(BizHawkClient):
         linked = linked or self.pending_death is not None
         self.linked_death_at = None
         self.pending_death = None
-        if not linked and "DeathLink" in ctx.tags:
-            await ctx.send_death(f"{ctx.player_names.get(ctx.slot, self.slot_name)} ran out of life.")
+        self.death_linked = linked
+        if linked or on_game_over or "DeathLink" not in ctx.tags:
+            return
+        amnesty = ctx.slot_data.get("death_link_amnesty", 0)  # older seeds don't have it
+        if self.deaths_forgiven < amnesty:
+            self.deaths_forgiven += 1
+            left = amnesty - self.deaths_forgiven
+            await bizhawk.display_message(ctx.bizhawk_ctx, f"DeathLink: death forgiven, {left} left" if left else
+                                          "DeathLink: death forgiven, the next one is sent")
+            return
+        self.deaths_forgiven = 0
+        await ctx.send_death(f"{ctx.player_names.get(ctx.slot, self.slot_name)} ran out of life.")
 
     async def death_link_check(self, ctx: "BizHawkClientContext") -> None:
         """Kill Link for a received death, the way the game does it. If he can't die right now it stays pending."""

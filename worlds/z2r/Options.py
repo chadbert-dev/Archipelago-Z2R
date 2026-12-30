@@ -62,6 +62,21 @@ class ShowSimilarItemsAsZelda2(Toggle):
     display_name = "show_similar_items_as_zelda2"
 
 
+class DeathLinkAmnesty(Range):
+    """How many of your deaths are forgiven before one is sent with DeathLink. 0 sends every death, 1 every 2nd death,
+    and so on. Deaths received from other players don't count."""
+    display_name = "death_link_amnesty"
+    range_start = 0
+    range_end = 10
+    default = 0
+
+
+class DeathLinkOnGameOver(Toggle):
+    """When on, DeathLink only sends a game over, not each death, and death_link_amnesty is ignored. A game over caused
+    by a received death is not sent. A received death still costs one life."""
+    display_name = "death_link_on_game_over"
+
+
 class AddPalaceElevators(Toggle):
     """Adds an elevator item for each palace (Palace 1 Elevator to Palace 6 Elevator, and Great Palace Elevator).
     A palace's entrance elevator does not work until you have its item. The Z2R app gives palaces 1-6 two item rooms
@@ -188,6 +203,8 @@ class Z2ROptions(PerGameCommonOptions):
     spell_hint_slots: SpellHintSlots
     show_similar_items_as_zelda2: ShowSimilarItemsAsZelda2
     death_link: DeathLink
+    death_link_amnesty: DeathLinkAmnesty
+    death_link_on_game_over: DeathLinkOnGameOver
     add_palace_elevators: AddPalaceElevators
     rom_seed: RomSeed
     hash: RomHash

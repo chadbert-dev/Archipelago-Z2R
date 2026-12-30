@@ -230,6 +230,8 @@ class Z2RWorld(World):
             "spell_hint_slots": dict(self.options.spell_hint_slots.value),
             "show_similar_items_as_zelda2": bool(self.options.show_similar_items_as_zelda2),
             "death_link": bool(self.options.death_link),
+            "death_link_amnesty": self.options.death_link_amnesty.value,
+            "death_link_on_game_over": bool(self.options.death_link_on_game_over),
             "add_palace_elevators": bool(self.options.add_palace_elevators),
         }
 

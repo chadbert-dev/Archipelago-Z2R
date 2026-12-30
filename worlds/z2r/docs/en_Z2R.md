@@ -35,6 +35,44 @@ map.
 To make space, palaces 1 to 6 have two item rooms each, whatever the palace item room setting says. The option does not work with the
 Vanilla palace style or Mario mode.
 
+## DeathLink
+
+DeathLink ties your deaths to the other players who have it on, in any game: when one of you dies, the others die too.
+It is off by default. Turn it on with the `DeathLink` checkbox on the Archipelago tab of the Z2R app, then choose which
+of your deaths are sent:
+
+| Choice in the app | What is sent | YAML |
+|---|---|---|
+| Each Death | Every death | `death_link_amnesty: 0` |
+| Death Amnesty | One death after the chosen number (1-10) have been forgiven | `death_link_amnesty: 1` to `10` |
+| On Game Over | Only losing your last life | `death_link_on_game_over: true` |
+
+All three also need `death_link: true`. These options don't change the ROM, so you can edit them in the YAML before the
+multiworld is generated.
+
+### Sending deaths
+
+- With Death Amnesty, the number is how many deaths are forgiven before the next one is sent. An amnesty of 1 sends every
+  2nd death, and 3 sends every 4th. BizHawk shows a message for each forgiven death. The count starts over after a death
+  is sent, and when the client or the ROM is reopened.
+- With On Game Over, the amnesty is ignored.
+- Quitting with Up+A is not a death or a game over.
+- Deaths while the client is not connected to the server are not sent and don't use up amnesty.
+
+### Receiving deaths
+
+- A received death costs one life, whichever choice you made, and BizHawk shows who died.
+- Link can only die in side view (towns, palaces, caves and encounters). A death that arrives on the overworld, or during
+  a menu or dialog, waits until he can. Several waiting deaths count as one.
+- A received death is never sent back and doesn't use up amnesty. If it takes your last life, that game over is not sent
+  either.
+- If you die on your own while a received death is waiting, that settles it: you don't die twice, and your death is not
+  sent.
+- Nothing kills Link once the game is complete.
+
+Type `/deathlink` in the client to turn DeathLink off or on while you play. It keeps the choice from your YAML, and
+turning it off drops a death that is still waiting.
+
 ## What happens when the player receives an item?
 
 The BizHawk client sets the matching inventory flag or container count in the game's memory.
