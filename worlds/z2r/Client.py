@@ -132,6 +132,12 @@ LIVES_ADDRESS = 0x0700
 KILLABLE_STATE = ((0x074C, 0), (0x0524, 0), (DYING_ADDRESS, 0), (0x00B5, 1))
 LINKED_DEATH_SECONDS = 5.0  # a death that starts this soon after the client killed Link is that one, not a new one
 
+# Reading a hint. Every town dialog puts the CPU address of its text (in bank 3) in $0569/$056A. The address moves forward
+# as the letters are drawn and stops at the end byte.
+DIALOG_TYPE_ADDRESS = 0x074C
+TALKING_DIALOGS = (2, 4)  # an NPC or sign is talking (0 = no dialog, 1 = the level up menu)
+DIALOG_TEXT_ADDRESS = 0x0569
+
 # Town signs. A wizard holding an AP item gets a sign reading "AP ITEM TOWN", padded with end bytes to SIGN_SIZE
 # bytes, with the town type in the last byte (CustomTexts.ArchipelagoSignPlaceholder in the Z2R app). Once the
 # multiworld is known, the client rewrites it in the "PRG ROM" domain with the item's name, or leaves "AP ITEM" for
@@ -826,6 +832,9 @@ class Z2RClient(BizHawkClient):
     next_hint_check: float
     next_spell_check: float
     hints_written: dict[int, bytes]
+    # PRG ROM address -> the text there, and the player and location ID of the item it is about (send_hints_to_server)
+    hint_texts: dict[int, tuple[bytes, int, int]]
+    hints_sent: set[tuple[int, int]]  # (player, location ID) of the server hints created this connection
     pickups_scout_retry: float
     next_item_text_check: float
     # text, queued at (None: never stale), and for received-item messages the z2r_hud_seen count to save once it shows
@@ -873,6 +882,8 @@ class Z2RClient(BizHawkClient):
         self.next_hint_check = 0.0
         self.next_spell_check = 0.0
         self.hints_written = {}
+        self.hint_texts = {}
+        self.hints_sent = set()
         self.pickups_scout_retry = 0.0
         self.next_item_text_check = 0.0
         self.pickup_messages = []
@@ -931,6 +942,8 @@ class Z2RClient(BizHawkClient):
         self.next_hint_check = 0.0
         self.next_spell_check = 0.0
         self.hints_written = {}
+        self.hint_texts = {}
+        self.hints_sent = set()
         self.pickups_scout_retry = 0.0
         self.next_item_text_check = 0.0
         self.pickup_messages = []
@@ -1040,13 +1053,16 @@ class Z2RClient(BizHawkClient):
             # Every read and write below only goes through if the game is still in this exact state
             self.guards = [(GAME_EVENT_ADDRESS, [event], RAM), (GAME_MODE_ADDRESS, [mode, mode_current], RAM)]
             state = await bizhawk.guarded_read(
-                ctx.bizhawk_ctx, [(FLAGS_START, FLAGS_SIZE, RAM), (GAME_COMPLETE_ADDRESS, 1, RAM)], self.guards)
+                ctx.bizhawk_ctx, [(FLAGS_START, FLAGS_SIZE, RAM), (GAME_COMPLETE_ADDRESS, 1, RAM),
+                                  (DIALOG_TYPE_ADDRESS, 1, RAM), (DIALOG_TEXT_ADDRESS, 2, RAM)], self.guards)
             if state is None:
                 return
             flags, game_complete = state[0], state[1][0]
 
             # first, so a new room's AP item stops showing the logo as soon as possible
             await self.item_sprite_check(ctx, mode)
+            if mode == HUD_MODE and state[2][0] in TALKING_DIALOGS:
+                await self.hint_read_check(ctx, int.from_bytes(state[3], "little"))
             if self.offline_hud_shown and mode == HUD_MODE and await self.write_hud_message(ctx, ""):
                 self.offline_hud_shown = False  # connected again: blank the offline text
             await self.location_check(ctx, flags)
@@ -1486,6 +1502,8 @@ class Z2RClient(BizHawkClient):
         return bool((ctx.slot_data or {}).get("death_link", False))  # older seeds don't have it
 
     def on_package(self, ctx: "BizHawkClientContext", cmd: str, args: dict) -> None:
+        if cmd == "Connected":
+            self.hints_sent.clear()  # the last ones may not have arrived; the server ignores repeats
         if cmd != "Bounced" or "DeathLink" not in args.get("tags", []) or ctx.slot is None:
             return
         source = args.get("data", {}).get("source", "")
@@ -1609,17 +1627,16 @@ class Z2RClient(BizHawkClient):
         current = await bizhawk.read(ctx.bizhawk_ctx, [(address, SIGN_SIZE, "PRG ROM") for address, _, _ in signs])
 
         writes = []
+        hints = {}
         for (address, location_id, town), now_bytes in zip(signs, current):
             wanted = sign_bytes(self.sign_name(ctx, location_id), town) or sign_bytes(OTHER_ITEM_SIGN + "$TOWN", town)
+            hints[address] = (wanted, ctx.slot, location_id)
             # Only overwrite a sign the Z2R app left room for: its placeholder ("AP ITEM TOWN"), a sign an earlier
             # client wrote, or one this client wrote. A ROM made without the placeholders (an older app) is left alone.
             if now_bytes != wanted and (now_bytes in KNOWN_SIGNS[town] or now_bytes == self.signs_written.get(address)):
                 writes.append((address, wanted, "PRG ROM"))
                 self.signs_written[address] = wanted
-        if writes:
-            # guarded: nothing is written if the game left the state it was read in (a dialog opened, a room changed)
-            await bizhawk.guarded_write(ctx.bizhawk_ctx, writes, self.guards)
-            logger.debug(f"Wrote {len(writes)} town sign(s)")
+        await self.write_hints(ctx, writes, hints, dict(zip((sign[0] for sign in signs), current)), "town sign")
 
     @staticmethod
     async def text_addresses(ctx: "BizHawkClientContext", indexes: list[int]) -> list[int]:
@@ -1630,6 +1647,40 @@ class Z2RClient(BizHawkClient):
         entries = [west + i * 2 if i < WEST_TEXT_COUNT else east + (i - WEST_TEXT_COUNT) * 2 for i in indexes]
         pointers = await bizhawk.read(ctx.bizhawk_ctx, [(entry, 2, "PRG ROM") for entry in entries])
         return [BANK3_PRG + int.from_bytes(pointer, "little") - 0x8000 for pointer in pointers]
+
+    async def write_hints(self, ctx: "BizHawkClientContext", writes: list[tuple[int, bytes, str]],
+                          hints: dict[int, tuple[bytes, int, int]], current: dict[int, bytes], kind: str) -> None:
+        """Write hint texts to the ROM, and remember what each text the ROM now holds is about (see hint_texts)."""
+        written = set()
+        if writes:
+            # guarded: nothing is written if the game left the state it was read in (a dialog opened, a room changed)
+            if await bizhawk.guarded_write(ctx.bizhawk_ctx, writes, self.guards):
+                written = {address for address, _text, _domain in writes}
+                logger.debug(f"Wrote {len(writes)} {kind}(s)")
+        for address, hint in hints.items():
+            if address in written or current[address] == hint[0]:
+                self.hint_texts[address] = hint
+
+    async def hint_read_check(self, ctx: "BizHawkClientContext", text_pointer: int) -> None:
+        """With send_hints_to_server on, create the server hint for the hint being read, if the open dialog is one.
+        text_pointer is where the dialog is in its text."""
+        if not ctx.slot_data.get("send_hints_to_server", False):
+            return
+        position = BANK3_PRG + text_pointer - 0x8000
+        for address, (text, player, location_id) in self.hint_texts.items():
+            if address <= position < address + len(text):
+                break
+        else:
+            return
+        if (player, location_id) in self.hints_sent or (player == ctx.slot and location_id in ctx.checked_locations):
+            return
+        # Reloading the ROM brings the placeholder back: only hint what the player can see
+        if (await bizhawk.read(ctx.bizhawk_ctx, [(address, len(text), "PRG ROM")]))[0] != text:
+            return
+        # Not LocationScouts: it can't hint this slot's items in other worlds. The status stays unspecified, since the
+        # server refuses any other for another player's item.
+        await ctx.send_msgs([{"cmd": "CreateHints", "locations": [location_id], "player": player}])
+        self.hints_sent.add((player, location_id))
 
     def hint_text(self, ctx: "BizHawkClientContext", location_id: int, location_name: str) -> str:
         """A helpful hint naming the place and item: "P1 HAS YOUR <ITEM>." for this slot's own item, else
@@ -1671,18 +1722,22 @@ class Z2RClient(BizHawkClient):
         self.next_spell_check = now + SIGN_RECHECK_SECONDS
         addresses = await self.text_addresses(ctx, [index for _item, index in pairs])
         current = await bizhawk.read(ctx.bizhawk_ctx, [(address, SPELL_HINT_SIZE, "PRG ROM") for address in addresses])
+        locations = ctx.slot_data.get("spell_hint_locations", {})
         writes = []
+        hints = {}
         for (item, _index), address, now_bytes in zip(pairs, addresses, current):
             wanted = spell_hint_bytes(texts[item], item)
-            if wanted is None or now_bytes == wanted:
+            if wanted is None:
+                continue
+            if item in locations:  # else it is in no location, so there is nothing to hint
+                player, location_id = locations[item]
+                hints[address] = (wanted, player, location_id)
+            if now_bytes == wanted:
                 continue
             if has_marker(now_bytes, wanted) or now_bytes == self.hints_written.get(address):
                 writes.append((address, wanted, "PRG ROM"))
                 self.hints_written[address] = wanted
-        if writes:
-            # guarded: nothing is written if the game left the state it was read in (a dialog opened, a room changed)
-            await bizhawk.guarded_write(ctx.bizhawk_ctx, writes, self.guards)
-            logger.debug(f"Wrote {len(writes)} spell item hint(s)")
+        await self.write_hints(ctx, writes, hints, dict(zip(addresses, current)), "spell item hint")
 
     async def hint_check(self, ctx: "BizHawkClientContext") -> None:
         """Fill the helpful hint NPCs with hints about items in this world. Repeats every SIGN_RECHECK_SECONDS, since
@@ -1716,12 +1771,16 @@ class Z2RClient(BizHawkClient):
         addresses = list(numbers)
         current = await bizhawk.read(ctx.bizhawk_ctx, [(address, HINT_SIZE, "PRG ROM") for address in addresses])
         writes = []
+        hints = {}
         for address, now_bytes in zip(addresses, current):
             number = numbers[address]
             location_id = chosen[number]
             text = self.hint_text(ctx, location_id, names[location_id])
             wanted = hint_bytes(text, number)
-            if wanted is None or now_bytes == wanted:
+            if wanted is None:
+                continue
+            hints[address] = (wanted, ctx.slot, location_id)
+            if now_bytes == wanted:
                 continue
             # Only overwrite the app's placeholder or a hint this client wrote (it keeps the marker). Other text is left
             # alone.
@@ -1730,10 +1789,7 @@ class Z2RClient(BizHawkClient):
                 self.hints_written[address] = wanted
             else:
                 self.note_missing_slots("hint")
-        if writes:
-            # guarded: nothing is written if the game left the state it was read in (a dialog opened, a room changed)
-            await bizhawk.guarded_write(ctx.bizhawk_ctx, writes, self.guards)
-            logger.debug(f"Wrote {len(writes)} helpful hint(s)")
+        await self.write_hints(ctx, writes, hints, dict(zip(addresses, current)), "helpful hint")
 
     async def consumable_check(self, ctx: "BizHawkClientContext", name: str) -> None:
         """Give one received copy of a consumable item per call, as long as the game can hold it."""

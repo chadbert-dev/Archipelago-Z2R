@@ -35,6 +35,26 @@ map.
 To make space, palaces 1 to 6 have two item rooms each, whatever the palace item room setting says. The option does not work with the
 Vanilla palace style or Mario mode.
 
+## In-game hints
+
+Some townsfolk and signs tell you where items are. The BizHawk client fills them in once the multiworld is known:
+
+- **Helpful hints:** what one location in your world holds.
+- **Spell item hints:** where your Trophy, Medicine, Child, Mirror, Water, Downstab or Upstab is, in any player's world.
+- **Town signs:** which item that town's wizard gives.
+
+With `Send in-game hints as server hints` turned on in the Z2R app (`send_hints_to_server: true` in the YAML), reading one
+of these also creates the matching server hint. It shows in the client's Hints tab and costs no hint points.
+
+- The hint is sent as soon as the dialog opens. Reading it again does nothing.
+- The server hint gives the exact location and item, which can be more than the text in the game says. If the item or
+  the location is another player's, they see the hint too.
+- Nothing is sent for a location you have already checked, or for a spell item that is not at any location, such as one
+  you started with.
+- A hint you read while the client is not connected to the server is not sent. Read it again once you are connected.
+
+This option doesn't change the ROM, so you can edit it in the YAML before the multiworld is generated.
+
 ## DeathLink
 
 DeathLink ties your deaths to the other players who have it on, in any game: when one of you dies, the others die too.

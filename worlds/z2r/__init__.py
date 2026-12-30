@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from typing import Any
 
-from BaseClasses import CollectionState, Item, ItemClassification, Region, Tutorial
+from BaseClasses import CollectionState, Item, ItemClassification, Location, Region, Tutorial
 from worlds.AutoWorld import WebWorld, World
 from .Items import (CONTAINER_ITEMS, CONTAINER_REQUIREMENTS, ELEVATOR_BY_NODE, ELEVATOR_ITEMS, FILLER_ITEMS, ITEM_ALIASES,
                     ITEM_NAME_TO_ID, ITEM_TABLE, POOL_PRIORITY, QUEST_ITEMS, REQUIREMENT_ITEMS, SPELL_ITEMS, SWORD_TECH_ITEMS, Z2RItem)
@@ -227,22 +227,32 @@ class Z2RWorld(World):
             "hint_places": dict(self.options.hint_places.value),
             "item_text_slots": dict(self.options.item_text_slots.value),
             "spell_hints": self.spell_hint_texts(),
+            "spell_hint_locations": self.spell_hint_locations(),
             "spell_hint_slots": dict(self.options.spell_hint_slots.value),
             "show_similar_items_as_zelda2": bool(self.options.show_similar_items_as_zelda2),
             "death_link": bool(self.options.death_link),
             "death_link_amnesty": self.options.death_link_amnesty.value,
             "death_link_on_game_over": bool(self.options.death_link_on_game_over),
+            "send_hints_to_server": bool(self.options.send_hints_to_server),
             "add_palace_elevators": bool(self.options.add_palace_elevators),
         }
+
+    def spell_item_locations(self) -> list[Location]:
+        """The locations, in any world, that hold this slot's spell items."""
+        return [location for location in self.multiworld.get_filled_locations()
+                if location.item.player == self.player and location.item.name in SPELL_HINT_ITEMS]
+
+    def spell_hint_locations(self) -> dict[str, tuple[int, int]]:
+        """Where the item of each spell item hint is, by item name: the player and location ID, for the server hint."""
+        return {location.item.name: (location.player, location.address) for location in self.spell_item_locations()
+                if location.address is not None}
 
     def spell_hint_texts(self) -> dict[str, str]:
         """The hint for each of this slot's spell items that Archipelago placed (whatever world holds it), by item
         name. The YAML's spell_hint_slots gives where each one's text goes."""
         texts: dict[str, str] = {}
-        for location in self.multiworld.get_filled_locations():
+        for location in self.spell_item_locations():
             item = location.item
-            if item is None or item.player != self.player or item.name not in SPELL_HINT_ITEMS:
-                continue
             same_game = self.multiworld.worlds[location.player].game == self.game
             text = spell_hint_text(item.name, self.multiworld.get_player_name(location.player), location.name,
                                    same_game, own=location.player == self.player,

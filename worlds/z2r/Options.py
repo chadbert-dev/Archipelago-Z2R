@@ -77,6 +77,12 @@ class DeathLinkOnGameOver(Toggle):
     display_name = "death_link_on_game_over"
 
 
+class SendHintsToServer(Toggle):
+    """When on, reading a hint in the game (a helpful hint, a spell item hint or a town sign) creates the matching server
+    hint. It costs no hint points. The other player involved sees it too."""
+    display_name = "send_hints_to_server"
+
+
 class AddPalaceElevators(Toggle):
     """Adds an elevator item for each palace (Palace 1 Elevator to Palace 6 Elevator, and Great Palace Elevator).
     A palace's entrance elevator does not work until you have its item. The Z2R app gives palaces 1-6 two item rooms
@@ -205,6 +211,7 @@ class Z2ROptions(PerGameCommonOptions):
     death_link: DeathLink
     death_link_amnesty: DeathLinkAmnesty
     death_link_on_game_over: DeathLinkOnGameOver
+    send_hints_to_server: SendHintsToServer
     add_palace_elevators: AddPalaceElevators
     rom_seed: RomSeed
     hash: RomHash

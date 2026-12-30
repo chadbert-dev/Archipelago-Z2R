@@ -35,3 +35,5 @@
 - `death_link`, `death_link_amnesty` (0-10) and `death_link_on_game_over` are set on the Archipelago tab of the app. They
   don't change the ROM, so you can edit them before generating the multiworld. The DeathLink section of the Z2R game
   page explains how they work.
+- `send_hints_to_server` is set on the Archipelago tab of the app and doesn't change the ROM either. The In-game hints
+  section of the Z2R game page explains it.
