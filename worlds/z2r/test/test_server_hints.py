@@ -3,6 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from worlds._bizhawk.context import AuthStatus
+
 from .. import Client
 from ..Items import ITEM_NAME_TO_ID
 from ..Locations import LOCATION_NAME_TO_ID
@@ -35,7 +37,8 @@ class TestServerHints(unittest.TestCase):
         self.client = Client.Z2RClient()
         self.ctx = SimpleNamespace(
             bizhawk_ctx=None, game="Z2R", team=0, slot=1, tags=set(), finished_game=False, seed_name="1",
-            server=SimpleNamespace(socket=SimpleNamespace(closed=False)), checked_locations=set(),
+            server=SimpleNamespace(socket=SimpleNamespace(closed=False)), auth_status=AuthStatus.AUTHENTICATED,
+            checked_locations=set(),
             slot_data={"locations": {MIDO: {"address": 0x077A, "mask": 0x01, "collected": 1}},
                        "hint_slots": [[HINT_INDEX]], "hint_places": {GRASS: "x", "BAGU": "y"},
                        "spell_hint_slots": {"Trophy": SPELL_INDEX}, "spell_hints": {"Trophy": "TROPHY AT$ZELDA$COAST"},

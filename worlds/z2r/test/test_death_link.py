@@ -3,6 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from worlds._bizhawk.context import AuthStatus
+
 from .. import Client
 from .bases import Z2RTestBase
 
@@ -23,7 +25,7 @@ class TestDeathLink(unittest.TestCase):
         self.client = Client.Z2RClient()
         self.ctx = SimpleNamespace(
             bizhawk_ctx=None, game="Z2R", team=0, slot=1, tags=set(), finished_game=False,
-            server=SimpleNamespace(socket=SimpleNamespace(closed=False)),
+            server=SimpleNamespace(socket=SimpleNamespace(closed=False)), auth_status=AuthStatus.AUTHENTICATED,
             slot_data={"locations": {}, "death_link": True},
             slot_info={1: SimpleNamespace(name="Link", game="Z2R"), 2: SimpleNamespace(name="Zelda", game="Z2R")},
             player_names={1: "Link alias", 2: "Zelda"}, client_handler=self.client,

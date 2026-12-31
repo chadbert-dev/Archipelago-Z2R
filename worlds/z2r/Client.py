@@ -982,6 +982,7 @@ class Z2RClient(BizHawkClient):
         ctx.game = self.game
         ctx.items_handling = 0b111
         ctx.want_slot_data = True
+        ctx.slot_data = None  # the previous ROM's; this one's comes with its Connected packet
         return True
 
     @staticmethod
@@ -1000,8 +1001,12 @@ class Z2RClient(BizHawkClient):
             await self.server_offline_check(ctx)
             return
         self.server_lost_at = None
-        # After switching games the context can still hold the previous game's slot data until this slot's Connected
-        # packet replaces it. Only Z2R slot data has "locations", so wait for it instead of crashing the watcher.
+        # The socket is open before the Connected packet arrives. Until then the slot data can be from the previous
+        # connection, maybe to another seed, so it says nothing about this ROM.
+        from worlds._bizhawk.context import AuthStatus  # not at module level: circular import
+        if ctx.auth_status != AuthStatus.AUTHENTICATED:
+            return
+        # Only Z2R slot data has "locations": anything else would crash the watcher
         if ctx.slot_data is None or "locations" not in ctx.slot_data:
             return
         learn_room_from(ctx)
@@ -1504,6 +1509,9 @@ class Z2RClient(BizHawkClient):
     def on_package(self, ctx: "BizHawkClientContext", cmd: str, args: dict) -> None:
         if cmd == "Connected":
             self.hints_sent.clear()  # the last ones may not have arrived; the server ignores repeats
+            # this may be another room, so say again if the ROM doesn't match
+            self.seed_mismatch_logged = False
+            self.elevator_mismatch_logged = False
         if cmd != "Bounced" or "DeathLink" not in args.get("tags", []) or ctx.slot is None:
             return
         source = args.get("data", {}).get("source", "")
